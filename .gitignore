@@ -1,0 +1,6 @@
+# Dataset volumineux
+data/paysim.csv
+
+# Python
+__pycache__/
+*.pyc
