@@ -1,0 +1,73 @@
+
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BankTransaction",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "transaction_id",
+    "step",
+    "type",
+    "amount",
+    "nameOrig",
+    "oldbalanceOrg",
+    "newbalanceOrig",
+    "nameDest",
+    "oldbalanceDest",
+    "newbalanceDest",
+    "isFraud",
+    "isFlaggedFraud",
+    "ingestion_timestamp"
+  ],
+  "properties": {
+    "transaction_id": {
+      "type": "string"
+    },
+    "step": {
+      "type": "integer"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "CASH_OUT",
+        "PAYMENT",
+        "CASH_IN",
+        "TRANSFER",
+        "DEBIT"
+      ]
+    },
+    "amount": {
+      "type": "number"
+    },
+    "nameOrig": {
+      "type": "string"
+    },
+    "oldbalanceOrg": {
+      "type": "number"
+    },
+    "newbalanceOrig": {
+      "type": "number"
+    },
+    "nameDest": {
+      "type": "string"
+    },
+    "oldbalanceDest": {
+      "type": "number"
+    },
+    "newbalanceDest": {
+      "type": "number"
+    },
+    "isFraud": {
+      "type": "integer",
+      "enum": [0, 1]
+    },
+    "isFlaggedFraud": {
+      "type": "integer",
+      "enum": [0, 1]
+    },
+    "ingestion_timestamp": {
+      "type": "string",
+      "format": "date-time"
+    }
+  }
+}
