@@ -13,11 +13,12 @@ services:
       KAFKA_PROCESS_ROLES: broker,controller
 
       # Listeners
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092
+      KAFKA_LISTENERS: EXTERNAL://:9092,INTERNAL://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: EXTERNAL://localhost:9092,INTERNAL://kafka:29092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
 
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,INTERNAL:PLAINTEXT
 
       # Cluster KRaft
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
@@ -32,5 +33,198 @@ services:
     volumes:
       - kafka_data:/var/lib/kafka/data
 
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/9092'"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  kafka-init:
+    image: apache/kafka:4.1.1
+    container_name: adia-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "-c"]
+    command:
+      - |
+        for t in transactions alertes; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 --create --if-not-exists --topic $$t --partitions 3 --replication-factor 1
+        done
+    restart: "no"
+
+  spark-master:
+    image: adia-spark:3.5.7
+    build:
+      context: .
+      dockerfile: processing/Dockerfile
+    container_name: adia-spark-master
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    environment:
+      PYTHONPATH: /opt/adia
+      PYSPARK_PYTHON: python3
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      TRANSACTIONS_TOPIC: transactions
+      ALERTS_TOPIC: alertes
+      PAYSIM_PATH: /opt/adia/data/paysim.csv
+      MODEL_PATH: /opt/adia/output/models/fraud
+      EVALUATION_REPORT_PATH: /opt/adia/output/reports/evaluation.json
+      ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
+      HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
+      HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
+      WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
+      DEAD_LETTER_PATH: /opt/adia/output/dead_letter
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      SPARK_MASTER_URL: spark://spark-master:7077
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    volumes:
+      - ./processing:/opt/adia/processing:ro
+      - ./data:/opt/adia/data:ro
+      - spark_results:/opt/adia/output
+    depends_on:
+      kafka:
+        condition: service_healthy
+      spark-volume-init:
+        condition: service_completed_successfully
+      kafka-init:
+        condition: service_completed_successfully
+
+  spark-volume-init:
+    image: apache/spark:3.5.7-python3
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["chown 185:185 /opt/adia/output && chmod 775 /opt/adia/output"]
+    volumes:
+      - spark_results:/opt/adia/output
+    restart: "no"
+
+  spark-worker:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-worker
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --host
+      - spark-worker
+      - --port
+      - "7078"
+      - --webui-port
+      - "8081"
+      - --cores
+      - "2"
+      - --memory
+      - 2G
+      - spark://spark-master:7077
+    environment:
+      PYTHONPATH: /opt/adia
+      PYSPARK_PYTHON: python3
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./processing:/opt/adia/processing:ro
+      - ./data:/opt/adia/data:ro
+      - spark_results:/opt/adia/output
+    depends_on:
+      - spark-master
+
+  # --- Étape 1 (ponctuelle) : entraînement des modèles RF / GBT ---
+  spark-train:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-train
+    profiles: ["train"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/processing/training/train_model.py
+    environment: &spark-job-env
+      PYTHONPATH: /opt/adia
+      PYSPARK_PYTHON: python3
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      TRANSACTIONS_TOPIC: transactions
+      ALERTS_TOPIC: alertes
+      PAYSIM_PATH: /opt/adia/data/paysim.csv
+      MODEL_PATH: /opt/adia/output/models/fraud
+      EVALUATION_REPORT_PATH: /opt/adia/output/reports/evaluation.json
+      ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
+      HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
+      HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
+      WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
+      DEAD_LETTER_PATH: /opt/adia/output/dead_letter
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+    volumes: &spark-job-volumes
+      - ./processing:/opt/adia/processing:ro
+      - ./data:/opt/adia/data:ro
+      - spark_results:/opt/adia/output
+    depends_on:
+      - spark-worker
+    restart: "no"
+
+  # --- Étape 2 (continue) : scoring Kafka -> Hudi + alertes ---
+  spark-streaming:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-streaming
+    profiles: ["streaming"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/processing/streaming/score_transactions.py
+    environment: *spark-job-env
+    volumes: *spark-job-volumes
+    depends_on:
+      - spark-worker
+    restart: unless-stopped
+
+  # --- Étape 3 (ponctuelle) : analytique Spark SQL sur Hudi ---
+  spark-analytics:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-analytics
+    profiles: ["analytics"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/processing/prediction/spark_sql_analytics.py
+    environment: *spark-job-env
+    volumes: *spark-job-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
+
+  # --- Producteur de Chouaib (pour tester de bout en bout) ---
+  producer:
+    image: python:3.11-slim
+    container_name: adia-producer
+    profiles: ["producer"]
+    working_dir: /app
+    command: sh -c "pip install -q confluent-kafka pandas && python ingestion/producer.py ${PRODUCER_LIMIT:-500}"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    volumes:
+      - ./ingestion:/app/ingestion:ro
+      - ./data:/app/data:ro
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    restart: "no"
+
 volumes:
   kafka_data:
+  spark_results:

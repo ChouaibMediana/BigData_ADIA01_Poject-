@@ -1,0 +1,8 @@
+.git
+.gitignore
+*.pdf
+paysim.csv
+data/paysim.csv
+data/smoke_paysim.csv
+**/__pycache__
+**/*.pyc

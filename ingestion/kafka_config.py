@@ -4,7 +4,9 @@
 # ==========================================
 
 # Adresse du broker Kafka
-KAFKA_BOOTSTRAP_SERVERS = "localhost:9092"
+import os
+
+KAFKA_BOOTSTRAP_SERVERS = os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092")
 
 # Nom des topics
 TRANSACTIONS_TOPIC = "transactions"
