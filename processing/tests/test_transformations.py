@@ -8,6 +8,7 @@ from pyspark.sql import functions as F
 from processing.cleaning.transformations import (
     FEATURE_COLUMNS,
     add_model_features,
+    add_quality_flags,
     clean_transactions,
     partition_transactions,
 )
@@ -149,6 +150,49 @@ class TransactionTransformationTests(unittest.TestCase):
         self.assertEqual(valid.count(), 1)
         self.assertEqual(valid.first()["transaction_id"], "txn-ok")
         self.assertEqual(invalid.count(), 2)
+        reasons = {
+            row["transaction_id"]: row["rejection_reason"]
+            for row in invalid.select("transaction_id", "rejection_reason").collect()
+        }
+        self.assertEqual(reasons["txn-bad-type"], "INVALID_TYPE")
+        self.assertEqual(reasons["txn-bad-ts"], "INVALID_TIMESTAMP")
+
+    def test_normalization_account_ids_dedup_and_quality_flags(self) -> None:
+        columns = [
+            "step",
+            "type",
+            "amount",
+            "nameOrig",
+            "oldbalanceOrg",
+            "newbalanceOrig",
+            "nameDest",
+            "oldbalanceDest",
+            "newbalanceDest",
+            "isFraud",
+        ]
+        rows = [
+            (25, " transfer ", 500.0, " C100 ", 1000.0, 500.0, " M200 ", 0.0, 0.0, 0),
+            (25, "TRANSFER", 500.0, "C100", 1000.0, 500.0, "M200", 0.0, 0.0, 0),
+            (25, "TRANSFER", 500.0, "BAD_ACCT", 1000.0, 500.0, "C300", 0.0, 500.0, 0),
+        ]
+        dataframe = self.spark.createDataFrame(rows, columns)
+
+        valid, invalid = partition_transactions(
+            dataframe,
+            require_label=True,
+            deduplicate_all_columns=True,
+        )
+        flagged = add_quality_flags(valid).first()
+
+        self.assertEqual(valid.count(), 1)
+        self.assertEqual(invalid.count(), 1)
+        self.assertEqual(invalid.first()["rejection_reason"], "INVALID_NAME_ORIG")
+        self.assertEqual(flagged["type"], "TRANSFER")
+        self.assertEqual(flagged["nameOrig"], "C100")
+        self.assertEqual(flagged["day"], 1)
+        self.assertEqual(flagged["hour_of_day"], 1)
+        self.assertTrue(flagged["is_merchant_dest"])
+        self.assertFalse(flagged["orig_balance_mismatch"])
 
     def test_format_alert_records_matches_contract(self) -> None:
         scored = self.spark.createDataFrame(

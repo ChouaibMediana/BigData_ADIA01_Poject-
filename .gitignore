@@ -1,6 +1,9 @@
 # Dataset volumineux
 data/paysim.csv
 
+# Résultats Spark (modèles, Hudi, rapports, données nettoyées)
+output/
+
 # Python
 __pycache__/
 *.pyc

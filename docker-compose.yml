@@ -1,4 +1,32 @@
 
+x-spark-job-env: &spark-job-env
+  PYTHONPATH: /opt/adia
+  PYSPARK_PYTHON: python3
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  TRANSACTIONS_TOPIC: transactions
+  ALERTS_TOPIC: alertes
+  PAYSIM_PATH: /opt/adia/data/paysim.csv
+  CLEAN_DATA_PATH: /opt/adia/output/clean_data/paysim_clean
+  MODEL_PATH: /opt/adia/output/models/fraud
+  EVALUATION_REPORT_PATH: /opt/adia/output/reports/evaluation.json
+  DATA_QUALITY_REPORT_PATH: /opt/adia/output/reports/data_quality.json
+  ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
+  CHECKPOINT_PATH: /opt/adia/output/checkpoints/fraud-scoring
+  HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
+  HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
+  WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
+  DEAD_LETTER_PATH: /opt/adia/output/dead_letter
+  S3_ENDPOINT: ${S3_ENDPOINT:-}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+  S3_REGION: ${S3_REGION:-us-east-1}
+
+# All results are written to ./output on the host (visible in Windows Explorer).
+x-spark-volumes: &spark-volumes
+  - ./processing:/opt/adia/processing:ro
+  - ./data:/opt/adia/data:ro
+  - ./output:/opt/adia/output
+
 services:
   kafka:
     image: apache/kafka:4.1.1
@@ -24,6 +52,7 @@ services:
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
 
       # Configuration
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
@@ -68,48 +97,16 @@ services:
       - "7077"
       - --webui-port
       - "8080"
-    environment:
-      PYTHONPATH: /opt/adia
-      PYSPARK_PYTHON: python3
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      TRANSACTIONS_TOPIC: transactions
-      ALERTS_TOPIC: alertes
-      PAYSIM_PATH: /opt/adia/data/paysim.csv
-      MODEL_PATH: /opt/adia/output/models/fraud
-      EVALUATION_REPORT_PATH: /opt/adia/output/reports/evaluation.json
-      ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
-      HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
-      HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
-      WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
-      DEAD_LETTER_PATH: /opt/adia/output/dead_letter
-      S3_ENDPOINT: ${S3_ENDPOINT:-}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
-      S3_REGION: ${S3_REGION:-us-east-1}
-      SPARK_MASTER_URL: spark://spark-master:7077
+    environment: *spark-job-env
     ports:
       - "7077:7077"
       - "8080:8080"
-    volumes:
-      - ./processing:/opt/adia/processing:ro
-      - ./data:/opt/adia/data:ro
-      - spark_results:/opt/adia/output
+    volumes: *spark-volumes
     depends_on:
       kafka:
         condition: service_healthy
-      spark-volume-init:
-        condition: service_completed_successfully
       kafka-init:
         condition: service_completed_successfully
-
-  spark-volume-init:
-    image: apache/spark:3.5.7-python3
-    user: "0:0"
-    entrypoint: ["/bin/sh", "-c"]
-    command: ["chown 185:185 /opt/adia/output && chmod 775 /opt/adia/output"]
-    volumes:
-      - spark_results:/opt/adia/output
-    restart: "no"
 
   spark-worker:
     image: adia-spark:3.5.7
@@ -124,23 +121,39 @@ services:
       - --webui-port
       - "8081"
       - --cores
-      - "2"
+      - "4"
       - --memory
-      - 2G
+      - 4G
       - spark://spark-master:7077
     environment:
       PYTHONPATH: /opt/adia
       PYSPARK_PYTHON: python3
     ports:
       - "8081:8081"
-    volumes:
-      - ./processing:/opt/adia/processing:ro
-      - ./data:/opt/adia/data:ro
-      - spark_results:/opt/adia/output
+    volumes: *spark-volumes
     depends_on:
       - spark-master
 
-  # --- Étape 1 (ponctuelle) : entraînement des modèles RF / GBT ---
+  # --- Étape 1 (ponctuelle) : nettoyage PaySim -> output/clean_data + rapport qualité ---
+  spark-clean:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-clean
+    profiles: ["clean"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/processing/cleaning/clean_dataset.py
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "4"
+      SPARK_EXECUTOR_MEMORY: 3g
+    volumes: *spark-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
+
+  # --- Étape 2 (ponctuelle) : entraînement des modèles RF / GBT ---
   spark-train:
     image: adia-spark:3.5.7
     container_name: adia-spark-train
@@ -150,33 +163,16 @@ services:
       - --master
       - spark://spark-master:7077
       - /opt/adia/processing/training/train_model.py
-    environment: &spark-job-env
-      PYTHONPATH: /opt/adia
-      PYSPARK_PYTHON: python3
-      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      TRANSACTIONS_TOPIC: transactions
-      ALERTS_TOPIC: alertes
-      PAYSIM_PATH: /opt/adia/data/paysim.csv
-      MODEL_PATH: /opt/adia/output/models/fraud
-      EVALUATION_REPORT_PATH: /opt/adia/output/reports/evaluation.json
-      ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
-      HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
-      HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
-      WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
-      DEAD_LETTER_PATH: /opt/adia/output/dead_letter
-      S3_ENDPOINT: ${S3_ENDPOINT:-}
-      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
-      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
-      S3_REGION: ${S3_REGION:-us-east-1}
-    volumes: &spark-job-volumes
-      - ./processing:/opt/adia/processing:ro
-      - ./data:/opt/adia/data:ro
-      - spark_results:/opt/adia/output
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "4"
+      SPARK_EXECUTOR_MEMORY: 3g
+    volumes: *spark-volumes
     depends_on:
       - spark-worker
     restart: "no"
 
-  # --- Étape 2 (continue) : scoring Kafka -> Hudi + alertes ---
+  # --- Étape 3 (continue) : scoring Kafka -> Hudi + alertes ---
   spark-streaming:
     image: adia-spark:3.5.7
     container_name: adia-spark-streaming
@@ -186,13 +182,16 @@ services:
       - --master
       - spark://spark-master:7077
       - /opt/adia/processing/streaming/score_transactions.py
-    environment: *spark-job-env
-    volumes: *spark-job-volumes
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 1g
+    volumes: *spark-volumes
     depends_on:
       - spark-worker
     restart: unless-stopped
 
-  # --- Étape 3 (ponctuelle) : analytique Spark SQL sur Hudi ---
+  # --- Étape 4 (ponctuelle) : analytique Spark SQL sur Hudi ---
   spark-analytics:
     image: adia-spark:3.5.7
     container_name: adia-spark-analytics
@@ -202,8 +201,11 @@ services:
       - --master
       - spark://spark-master:7077
       - /opt/adia/processing/prediction/spark_sql_analytics.py
-    environment: *spark-job-env
-    volumes: *spark-job-volumes
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 1g
+    volumes: *spark-volumes
     depends_on:
       - spark-worker
     restart: "no"
@@ -227,4 +229,3 @@ services:
 
 volumes:
   kafka_data:
-  spark_results:

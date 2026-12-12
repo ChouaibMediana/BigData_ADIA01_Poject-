@@ -206,6 +206,25 @@ def evaluate_predictions(predictions: DataFrame, threshold: float) -> Dict[str, 
     return add_auc_metrics(calibrated, confusion_metrics(calibrated))
 
 
+def read_dataset(spark: Any, dataset_path: str) -> DataFrame:
+    """Read the raw PaySim CSV or the cleaned Parquet produced by clean_dataset.py."""
+    if dataset_path.lower().endswith(".csv"):
+        return (
+            spark.read.option("header", True)
+            .option("mode", "PERMISSIVE")
+            .option("inferSchema", False)
+            .csv(dataset_path)
+        )
+    return spark.read.parquet(dataset_path)
+
+
+def default_dataset_path() -> str:
+    clean_path = os.getenv("CLEAN_DATA_PATH", "")
+    if clean_path and os.path.isdir(clean_path):
+        return clean_path
+    return os.getenv("PAYSIM_PATH", "/opt/adia/data/paysim.csv")
+
+
 def train_and_evaluate(
     dataset_path: str,
     output_dir: str,
@@ -220,17 +239,13 @@ def train_and_evaluate(
         raise ValueError("test_ratio and validation_ratio must sum to less than 1")
     if target_negative_to_fraud_ratio < 1:
         raise ValueError("target_negative_to_fraud_ratio must be at least 1")
-    if not os.path.isfile(dataset_path):
+    if not os.path.exists(dataset_path):
         raise FileNotFoundError(f"PaySim dataset not found: {dataset_path}")
 
     spark = create_spark_session("adia-fraud-training")
     try:
-        data = (
-            spark.read.option("header", True)
-            .option("mode", "PERMISSIVE")
-            .option("inferSchema", False)
-            .csv(dataset_path)
-        )
+        LOGGER.info("Training on %s", dataset_path)
+        data = read_dataset(spark, dataset_path)
         data = clean_transactions(data, require_label=True)
         data = add_model_features(data).withColumn("label", F.col("isFraud").cast("double"))
         data = data.select(*FEATURE_COLUMNS, "type", "label").persist(StorageLevel.DISK_ONLY)
@@ -374,8 +389,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train and evaluate the PaySim fraud models.")
     parser.add_argument(
         "--dataset",
-        default=os.getenv("PAYSIM_PATH", "/opt/adia/data/paysim.csv"),
-        help="Path to the PaySim CSV file.",
+        default=default_dataset_path(),
+        help="Cleaned Parquet directory or raw PaySim CSV path.",
     )
     parser.add_argument(
         "--output-dir",

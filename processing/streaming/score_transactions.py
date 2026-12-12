@@ -47,6 +47,9 @@ def write_hudi_scores(scored: DataFrame, base_path: str) -> None:
                 "hoodie.upsert.shuffle.parallelism": HUDI_SHUFFLE_PARALLELISM,
                 "hoodie.bulkinsert.shuffle.parallelism": HUDI_SHUFFLE_PARALLELISM,
                 "hoodie.delete.shuffle.parallelism": HUDI_SHUFFLE_PARALLELISM,
+                # The metadata table adds many small files and minutes of latency
+                # on a single-node demo; keep it optional.
+                "hoodie.metadata.enable": os.getenv("HUDI_METADATA_ENABLED", "false"),
             }
         )
         .mode("append")
@@ -95,8 +98,8 @@ def write_dead_letter(
     )
     invalid_rows = invalid.select(
         F.lit(batch_id).alias("batch_id"),
-        F.lit("INVALID_OR_MISSING_FIELDS").alias("error_reason"),
-        F.to_json(F.struct("*")).alias("payload"),
+        F.col("rejection_reason").alias("error_reason"),
+        F.to_json(F.struct(*[column for column in invalid.columns if column != "rejection_reason"])).alias("payload"),
         F.current_timestamp().alias("recorded_at"),
     )
     malformed_rows.unionByName(invalid_rows).write.mode("append").parquet(dead_letter_path)
@@ -201,6 +204,7 @@ def start_scoring(
         .option("subscribe", transactions_topic)
         .option("startingOffsets", "earliest")
         .option("maxOffsetsPerTrigger", os.getenv("MAX_OFFSETS_PER_TRIGGER", "5000"))
+        .option("kafkaConsumer.pollTimeoutMs", os.getenv("KAFKA_POLL_TIMEOUT_MS", "10000"))
         .option("failOnDataLoss", "false")
         .load()
     )
@@ -218,6 +222,7 @@ def start_scoring(
             )
         )
         .option("checkpointLocation", checkpoint_path)
+        .trigger(processingTime=os.getenv("TRIGGER_INTERVAL", "10 seconds"))
         .start()
     )
     LOGGER.info(

@@ -1,4 +1,5 @@
 import argparse
+from decimal import Decimal
 import json
 import logging
 import os
@@ -9,6 +10,16 @@ from processing.spark_config.spark_session import create_spark_session
 
 
 LOGGER = logging.getLogger("adia.sql_analytics")
+
+
+def _to_jsonable(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _to_jsonable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_to_jsonable(item) for item in value]
+    return value
 
 
 def run_sql_analytics(hudi_base_path: str, report_path: str) -> Dict[str, Any]:
@@ -86,13 +97,15 @@ def run_sql_analytics(hudi_base_path: str, report_path: str) -> Dict[str, Any]:
             ).collect()
         ]
 
-        report = {
-            "hudi_base_path": hudi_base_path,
-            "summary": summary_row.asDict() if summary_row else {},
-            "by_risk_level": risk_breakdown,
-            "by_transaction_type": type_breakdown,
-            "recent_1m_windows": window_breakdown,
-        }
+        report = _to_jsonable(
+            {
+                "hudi_base_path": hudi_base_path,
+                "summary": summary_row.asDict() if summary_row else {},
+                "by_risk_level": risk_breakdown,
+                "by_transaction_type": type_breakdown,
+                "recent_1m_windows": window_breakdown,
+            }
+        )
 
         Path(report_path).parent.mkdir(parents=True, exist_ok=True)
         with open(report_path, "w", encoding="utf-8") as report_file:

@@ -6,3 +6,4 @@ data/paysim.csv
 data/smoke_paysim.csv
 **/__pycache__
 **/*.pyc
+output

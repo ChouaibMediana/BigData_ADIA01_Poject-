@@ -26,6 +26,14 @@ def create_spark_session(app_name: str) -> SparkSession:
         .config("spark.sql.session.timeZone", "UTC")
     )
 
+    # Per-job resources so several jobs can share the 4-core / 4G worker.
+    executor_memory = os.getenv("SPARK_EXECUTOR_MEMORY")
+    if executor_memory:
+        builder = builder.config("spark.executor.memory", executor_memory)
+    cores_max = os.getenv("SPARK_CORES_MAX")
+    if cores_max:
+        builder = builder.config("spark.cores.max", cores_max)
+
     s3_endpoint = os.getenv("S3_ENDPOINT")
     if s3_endpoint:
         builder = (
