@@ -1,24 +1,3 @@
-"""
-Producer Kafka — ADIA-01 détection de fraude bancaire.
-Rôle de Chouaib : lire PaySim, publier dans le topic `transactions`.
-Salah consomme ce topic avec Spark et applique le modèle MLlib.
-
-Corrections par rapport à la première version :
-1. isFraud / isFlaggedFraud RETIRÉS avant publication : ce sont les réponses,
-   inconnues au moment de prédire dans une vraie banque (fuite de label).
-   Ils sont écrits à part dans labels_evaluation.csv pour l'évaluation.
-   L'entraînement lit le fichier PaySim complet, avec le label.
-2. transaction_id STABLE (uuid5) : rejouer le script republie les mêmes IDs,
-   donc les doublons sont détectables. Un uuid4 neuf rendrait la même
-   transaction méconnaissable à chaque rejeu.
-3. Validation de chaque message contre schemas/transaction_schema.json.
-4. Callback de livraison : chaque échec d'envoi est affiché, pas perdu.
-5. Types convertis explicitement (int/float/str) avant json.dumps.
-
-Usage :
-  python ingestion/producer.py 500          # envoie 500 transactions
-  python ingestion/producer.py --dry-run 5  # affiche le JSON, sans Kafka
-"""
 import json
 import sys
 import time
