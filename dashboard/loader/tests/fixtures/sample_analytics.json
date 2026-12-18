@@ -1,0 +1,26 @@
+{
+  "_comment": "SAMPLE TEST DATA - invented numbers, real schema. NEVER results.",
+  "summary": {
+    "total_transactions": 1000,
+    "fraud_count": 4,
+    "fraud_rate": 0.004,
+    "total_amount": 250000.0,
+    "suspect_amount": 18000.0
+  },
+  "by_transaction_type": [
+    {"type": "TRANSFER", "transaction_count": 400, "fraud_count": 3, "suspect_amount": 15000.0},
+    {"type": "CASH_OUT", "transaction_count": 350, "fraud_count": 1, "suspect_amount": 3000.0},
+    {"type": "PAYMENT", "transaction_count": 250, "fraud_count": 0, "suspect_amount": 0.0}
+  ],
+  "by_risk_level": [
+    {"risk_level": "LOW", "transaction_count": 996, "total_amount": 232000.0},
+    {"risk_level": "MEDIUM", "transaction_count": 3, "total_amount": 12000.0},
+    {"risk_level": "HIGH", "transaction_count": 1, "total_amount": 6000.0}
+  ],
+  "recent_1m_windows": [
+    {"window_start": "2026-12-18 10:15:00", "window_end": "2026-12-18 10:16:00",
+     "transaction_count": 110, "fraud_count": 0, "suspect_amount": 0.0},
+    {"window_start": "2026-12-18 10:16:00", "window_end": "2026-12-18 10:17:00",
+     "transaction_count": 120, "fraud_count": 1, "suspect_amount": 6000.0}
+  ]
+}

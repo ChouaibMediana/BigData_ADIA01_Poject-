@@ -1,0 +1,37 @@
+services:
+  kpi-postgres:
+    image: postgres:16-alpine
+    container_name: adia-kpi-postgres
+    environment:
+      POSTGRES_DB: adia_kpis
+      POSTGRES_USER: adia
+      POSTGRES_PASSWORD: adia_local
+    ports:
+      - "5433:5432"
+    volumes:
+      - kpi_postgres_data:/var/lib/postgresql/data
+      - ./dashboard/postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U adia -d adia_kpis"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: adia-grafana
+    depends_on:
+      kpi-postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin_local
+    ports:
+      - "3000:3000"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./dashboard/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./dashboard/grafana/dashboards:/var/lib/grafana/dashboards:ro
+
+volumes:
+  kpi_postgres_data:
+  grafana_data:

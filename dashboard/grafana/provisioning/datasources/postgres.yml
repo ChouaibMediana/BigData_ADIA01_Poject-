@@ -1,0 +1,15 @@
+apiVersion: 1
+datasources:
+  - name: ADIA KPIs
+    uid: adia-postgres
+    type: postgres
+    access: proxy
+    url: kpi-postgres:5432
+    user: adia
+    isDefault: true
+    jsonData:
+      database: adia_kpis
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: adia_local

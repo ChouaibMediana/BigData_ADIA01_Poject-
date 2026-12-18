@@ -1,0 +1,11 @@
+apiVersion: 1
+providers:
+  - name: ADIA-01
+    orgId: 1
+    folder: ADIA-01
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /var/lib/grafana/dashboards
