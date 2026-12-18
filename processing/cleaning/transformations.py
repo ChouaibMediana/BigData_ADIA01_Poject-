@@ -1,7 +1,6 @@
 from functools import reduce
 from operator import and_
 from typing import List, Tuple
-
 from pyspark.sql import Column, DataFrame
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
@@ -12,8 +11,6 @@ from pyspark.sql.types import (
     StructField,
     StructType,
 )
-
-
 TRANSACTION_TYPES = ("CASH_OUT", "PAYMENT", "CASH_IN", "TRANSFER", "DEBIT")
 # PaySim account ids: "C" (customer) or "M" (merchant) followed by digits.
 ACCOUNT_ID_PATTERN = r"^[CM][0-9]+$"

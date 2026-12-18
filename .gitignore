@@ -1,9 +1,18 @@
 # Dataset volumineux
 data/paysim.csv
 
-# Résultats Spark (modèles, Hudi, rapports, données nettoyées)
 output/
 
-# Python
 __pycache__/
 *.pyc
+
+*.csv
+*.parquet
+storage/data/
+storage/minio/.env
+
+__pycache__/
+*.pyc
+spark-warehouse/
+metastore_db/
+derby.log
