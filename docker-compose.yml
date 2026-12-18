@@ -1,4 +1,3 @@
-
 x-spark-job-env: &spark-job-env
   PYTHONPATH: /opt/adia
   PYSPARK_PYTHON: python3
@@ -12,29 +11,66 @@ x-spark-job-env: &spark-job-env
   DATA_QUALITY_REPORT_PATH: /opt/adia/output/reports/data_quality.json
   ANALYTICS_REPORT_PATH: /opt/adia/output/reports/spark_sql_analytics.json
   CHECKPOINT_PATH: /opt/adia/output/checkpoints/fraud-scoring
-  HUDI_BASE_PATH: ${HUDI_BASE_PATH:-/opt/adia/output/fraud_scores}
+  HUDI_BASE_PATH: ${HUDI_BASE_PATH:-s3a://silver/fraud_scores}
   HUDI_SHUFFLE_PARALLELISM: ${HUDI_SHUFFLE_PARALLELISM:-4}
   WINDOW_METRICS_PATH: /opt/adia/output/window_metrics
   DEAD_LETTER_PATH: /opt/adia/output/dead_letter
-  S3_ENDPOINT: ${S3_ENDPOINT:-}
-  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
-  S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+  S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY:-admin}
+  S3_SECRET_KEY: ${S3_SECRET_KEY:-password123}
   S3_REGION: ${S3_REGION:-us-east-1}
 
-# All results are written to ./output on the host (visible in Windows Explorer).
 x-spark-volumes: &spark-volumes
   - ./processing:/opt/adia/processing:ro
+  - ./storage:/opt/adia/storage:ro
   - ./data:/opt/adia/data:ro
   - ./output:/opt/adia/output
 
 services:
+  # --- Stockage Objet MinIO (Lakehouse Bronze / Silver / Gold) ---
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: adia-minio
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"       # S3 API (Spark/Hudi)
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"   # Web UI (Browser)
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-password123}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+
+  minio-init:
+    image: amazon/aws-cli:latest
+    container_name: adia-minio-init
+    depends_on:
+      - minio
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-admin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-password123}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: /bin/sh
+    command: >
+      -c "
+      until aws --endpoint-url http://minio:9000 s3 ls >/dev/null 2>&1; do
+        echo 'Waiting for MinIO...';
+        sleep 2;
+      done;
+      aws --endpoint-url http://minio:9000 s3 mb s3://bronze || true;
+      aws --endpoint-url http://minio:9000 s3 mb s3://silver || true;
+      aws --endpoint-url http://minio:9000 s3 mb s3://gold || true;
+      aws --endpoint-url http://minio:9000 s3 ls;
+      echo 'All Data Lake buckets initialized successfully.';
+      "
+    restart: "no"
+
+  # --- Ingestion Kafka (KRaft) ---
   kafka:
     image: apache/kafka:4.1.1
     container_name: adia-kafka
-
     ports:
       - "9092:9092"
-
     environment:
       # Mode KRaft : Broker + Controller
       KAFKA_NODE_ID: 1
@@ -45,7 +81,6 @@ services:
       KAFKA_ADVERTISED_LISTENERS: EXTERNAL://localhost:9092,INTERNAL://kafka:29092
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
-
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT,INTERNAL:PLAINTEXT
 
       # Cluster KRaft
@@ -58,10 +93,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 3
-
     volumes:
       - kafka_data:/var/lib/kafka/data
-
     healthcheck:
       test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/localhost/9092'"]
       interval: 10s
@@ -82,6 +115,7 @@ services:
         done
     restart: "no"
 
+  # --- Cluster Spark ---
   spark-master:
     image: adia-spark:3.5.7
     build:
@@ -107,9 +141,12 @@ services:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
+      minio-init:
+        condition: service_completed_successfully
 
   spark-worker:
     image: adia-spark:3.5.7
+    pull_policy: never
     container_name: adia-spark-worker
     command:
       - /opt/spark/bin/spark-class
@@ -172,7 +209,6 @@ services:
       - spark-worker
     restart: "no"
 
-  # --- Étape 3 (continue) : scoring Kafka -> Hudi + alertes ---
   spark-streaming:
     image: adia-spark:3.5.7
     container_name: adia-spark-streaming
@@ -226,6 +262,74 @@ services:
       kafka-init:
         condition: service_completed_successfully
     restart: "no"
-
+  spark-bronze:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-bronze
+    profiles: ["lakehouse"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/storage/scripts/01_bronze.py
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 2g
+    volumes: *spark-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
+  spark-silver:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-silver
+    profiles: ["lakehouse"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/storage/scripts/02_silver.py
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 2g
+    volumes: *spark-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
+  spark-score-silver:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-score-silver
+    profiles: ["lakehouse"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/storage/scripts/02b_score_silver.py
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 2g
+    volumes: *spark-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
+  spark-gold:
+    image: adia-spark:3.5.7
+    container_name: adia-spark-gold
+    profiles: ["lakehouse"]
+    command:
+      - /opt/spark/bin/spark-submit
+      - --master
+      - spark://spark-master:7077
+      - /opt/adia/storage/scripts/03_gold.py
+    environment:
+      <<: *spark-job-env
+      SPARK_CORES_MAX: "2"
+      SPARK_EXECUTOR_MEMORY: 1g
+    volumes: *spark-volumes
+    depends_on:
+      - spark-worker
+    restart: "no"
 volumes:
   kafka_data:
+  minio_data:

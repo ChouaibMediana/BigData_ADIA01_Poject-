@@ -1,33 +1,33 @@
 import os
+from typing import Optional
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql.functions import (
+    col,
     concat,
+    concat_ws,
     current_timestamp,
     date_format,
     lit,
-    lpad,
-    monotonically_increasing_id,
+    sha2,
+    substring,
 )
 from storage.hudi.spark_s3a_session import get_spark_session
 from storage.hudi.schemas import TRANSACTION_SCHEMA
 from storage.hudi.hudi_config import PATHS
 
-
 def write_to_bronze(df: DataFrame, mode: str = "append") -> None:
-
     bronze_df = df.withColumn("bronze_loaded_at", current_timestamp())
     (
         bronze_df.write
         .mode(mode)
         .parquet(PATHS["bronze_transactions"])
     )
-    print(f"[BRONZE] Wrote {bronze_df.count()} raw rows to {PATHS['bronze_transactions']}")
-
+    print(f"[BRONZE] Wrote raw batch (mode={mode}) to {PATHS['bronze_transactions']}")
 
 def load_paysim_csv(
     spark: SparkSession,
-    csv_path: str = "/app/data/paysim.csv",
-    limit_rows: int = 10000,
+    csv_path: str = "/opt/adia/data/paysim.csv",
+    limit_rows: Optional[int] = None,
 ) -> DataFrame:
     raw_df = (
         spark.read
@@ -39,19 +39,35 @@ def load_paysim_csv(
     if limit_rows:
         raw_df = raw_df.limit(limit_rows)
 
+    # Deterministic, collision-free ID across all partitions and re-runs
+    row_hash = sha2(
+        concat_ws(
+            "|",
+            col("step").cast("string"),
+            col("type").cast("string"),
+            col("amount").cast("string"),
+            col("nameOrig").cast("string"),
+            col("oldbalanceOrg").cast("string"),
+            col("newbalanceOrig").cast("string"),
+            col("nameDest").cast("string"),
+            col("oldbalanceDest").cast("string"),
+            col("newbalanceDest").cast("string"),
+            col("isFraud").cast("string"),
+            col("isFlaggedFraud").cast("string"),
+        ),
+        256,
+    )
+
     enriched_df = (
         raw_df
-        .withColumn(
-            "transaction_id",
-            concat(lit("TXN_"), lpad(monotonically_increasing_id().cast("string"), 8, "0")),
-        )
+        .withColumn("step", col("step").cast("long"))
+        .withColumn("transaction_id", concat(lit("TXN_"), substring(row_hash, 1, 24)))
         .withColumn(
             "ingestion_timestamp",
             date_format(current_timestamp(), "yyyy-MM-dd'T'HH:mm:ss'Z'"),
         )
     )
 
-    # Reorder columns to match TRANSACTION_SCHEMA cleanly
     ordered_cols = [field.name for field in TRANSACTION_SCHEMA.fields]
     return enriched_df.select(*ordered_cols)
 
@@ -69,17 +85,19 @@ def create_mock_paysim_batch(spark: SparkSession) -> DataFrame:
     ]
     return spark.createDataFrame(data, schema=TRANSACTION_SCHEMA)
 
-
 if __name__ == "__main__":
     spark = get_spark_session("ADIA01-Bronze-Writer")
-
-    csv_path = "/app/storage/data/paysimdataset.csv"
-    if os.path.exists(csv_path):
-        print(f"[BRONZE] Found {csv_path}. Loading 10,000-row sample...")
-        df = load_paysim_csv(spark, csv_path=csv_path, limit_rows=10000)
-    else:
-        print(f"[BRONZE] {csv_path} not found. Using synthetic mock batch...")
-        df = create_mock_paysim_batch(spark)
-
-    write_to_bronze(df, mode="overwrite")
-    spark.stop()
+    try:
+        csv_path = os.getenv("PAYSIM_PATH", "/opt/adia/data/paysim.csv")
+        if not os.path.exists(csv_path):
+            raise FileNotFoundError(
+                f"[BRONZE] Dataset not found at {csv_path}. Place paysim.csv in ./data/."
+            )
+        limit_env = os.getenv("BRONZE_LIMIT_ROWS")
+        limit_rows = int(limit_env) if limit_env else None
+        write_mode = os.getenv("BRONZE_WRITE_MODE", "overwrite")
+        print(f"[BRONZE] Loading {csv_path} (limit_rows={limit_rows})...")
+        df = load_paysim_csv(spark, csv_path=csv_path, limit_rows=limit_rows)
+        write_to_bronze(df, mode=write_mode)
+    finally:
+        spark.stop()

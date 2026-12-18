@@ -1,16 +1,16 @@
 from pyspark.sql.types import (
-    StructType,
-    StructField,
-    StringType,
-    IntegerType,
     DoubleType,
+    IntegerType,
+    LongType,
+    StringType,
+    StructField,
+    StructType,
     TimestampType,
 )
 
-# Matches Chouaib's Kafka JSON contract (transaction_schema.json)
 TRANSACTION_SCHEMA = StructType([
     StructField("transaction_id", StringType(), False),
-    StructField("step", IntegerType(), True),
+    StructField("step", LongType(), True),
     StructField("type", StringType(), True),
     StructField("amount", DoubleType(), True),
     StructField("nameOrig", StringType(), True),
@@ -24,16 +24,18 @@ TRANSACTION_SCHEMA = StructType([
     StructField("isFlaggedFraud", IntegerType(), True),
 ])
 
-# audit timestamps
+# audit + timestamps
 SILVER_SCHEMA = StructType(
     TRANSACTION_SCHEMA.fields + [
         StructField("bronze_loaded_at", TimestampType(), True),
+        StructField("event_timestamp", TimestampType(), True),
         StructField("silver_processed_at", TimestampType(), True),
     ]
 )
 
 QUARANTINE_SCHEMA = StructType(
     TRANSACTION_SCHEMA.fields + [
+        StructField("bronze_loaded_at", TimestampType(), True),
         StructField("error_reason", StringType(), True),
         StructField("quarantined_at", TimestampType(), True),
     ]
