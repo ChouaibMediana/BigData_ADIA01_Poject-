@@ -1,0 +1,70 @@
+services:
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: adia01-minio
+    ports:
+      - "${MINIO_API_PORT:-9000}:9000"       # S3 API (Spark/Hudi)
+      - "${MINIO_CONSOLE_PORT:-9001}:9001"   # Web UI (Browser)
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-password123}
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    networks:
+      - adia01-net
+
+  minio-init:
+    image: amazon/aws-cli:latest
+    container_name: adia01-minio-init
+    depends_on:
+      - minio
+    environment:
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-admin}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-password123}
+      AWS_DEFAULT_REGION: us-east-1
+    entrypoint: /bin/sh
+    command: >
+      -c "
+      until aws --endpoint-url http://minio:9000 s3 ls >/dev/null 2>&1; do
+        echo 'Waiting for MinIO...';
+        sleep 2;
+      done;
+      aws --endpoint-url http://minio:9000 s3 mb s3://bronze || true;
+      aws --endpoint-url http://minio:9000 s3 mb s3://silver || true;
+      aws --endpoint-url http://minio:9000 s3 mb s3://gold || true;
+      aws --endpoint-url http://minio:9000 s3 ls;
+      echo 'All Data Lake buckets initialized successfully.';
+      "
+    networks:
+      - adia01-net
+
+  spark-runner:
+    image: apache/spark:3.5.3-python3
+    container_name: adia01-spark-runner
+    user: root
+    depends_on:
+      - minio
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-password123}
+      PYTHONPATH: /app
+    volumes:
+      - ../../:/app                    # Mounts your entire project root
+      - spark_ivy_cache:/root/.ivy2    # Caches Hudi & S3A JARs so they only download once
+    working_dir: /app
+    command: tail -f /dev/null         # Keeps the container alive for your scripts
+    networks:
+      - adia01-net
+
+volumes:
+  minio_data:
+    driver: local
+  spark_ivy_cache:
+    driver: local
+
+networks:
+  adia01-net:
+    name: adia01-net
+    driver: bridge
