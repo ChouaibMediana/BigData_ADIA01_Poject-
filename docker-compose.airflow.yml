@@ -1,0 +1,19 @@
+services:
+  airflow:
+    image: apache/airflow:2.10.5
+    container_name: adia-airflow
+    command: standalone
+    environment:
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      _PIP_ADDITIONAL_REQUIREMENTS: "psycopg[binary]"
+      KPI_DB_HOST: kpi-postgres
+      KPI_DB_PORT: "5432"
+    ports:
+      - "8085:8080"
+    volumes:
+      - airflow_home:/opt/airflow
+      - ./orchestration/dags:/opt/airflow/dags
+      - ./:/opt/adia
+
+volumes:
+  airflow_home:
