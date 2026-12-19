@@ -1,17 +1,4 @@
-"""
-Consumer de TEST — ADIA-01, partie de Chouaib.
 
-Rôle : vérifier que l'ingestion marche de bout en bout.
-Il consomme le topic `transactions`, valide chaque message contre
-schemas/transaction_schema.json, et affiche un résumé.
-
-Il ne publie RIEN dans `alertes` : les vraies alertes ML sont
-générées par le Spark de Salah (write_alerts). Aucun doublon.
-
-Usage :
-  python ingestion/consumer_test.py           # écoute transactions, affiche
-  python ingestion/consumer_test.py --test    # test sans Kafka, données d'exemple
-"""
 import json
 import sys
 from pathlib import Path
